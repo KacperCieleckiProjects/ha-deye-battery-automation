@@ -1,0 +1,5 @@
+{# binary_sensor.cheap_tariff_g12w
+   G12w tariff: cheap 22:00-06:00 and 13:00-15:00 on workdays, all day on
+   weekends and public holidays. #}
+{% set h = now().hour %}
+{{ is_state('binary_sensor.workday_sensor', 'off') or h >= 22 or h < 6 or 13 <= h < 15 }}

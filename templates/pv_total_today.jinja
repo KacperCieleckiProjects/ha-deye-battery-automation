@@ -1,0 +1,2 @@
+{# sensor.pv_total_today (kWh) #}
+{{ (states('sensor.ss_day_pv_energy') | float(0) + states('sensor.aux_pv_daily') | float(0)) | round(2) }}

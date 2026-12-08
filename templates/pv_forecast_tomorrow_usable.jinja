@@ -1,0 +1,5 @@
+{# sensor.pv_forecast_tomorrow_usable (kWh)
+   Forecast.Solar tomorrow, discounted by the "PV forecast share" helper. #}
+{% set f = states('sensor.energy_production_tomorrow')|float(none) %}
+{% set s = states('input_number.pv_forecast_share')|float(70) %}
+{% if f is none %}0{% else %}{{ (f * s / 100)|round(1) }}{% endif %}

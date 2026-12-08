@@ -1,0 +1,83 @@
+alias: Battery charge restore
+description: >-
+  At night (22:00-05:50), while the charge plan is active and grid charging
+  was turned off (grid limit protection or grid outage), checks every minute
+  whether charging can resume. Resumes when house + battery charging stays
+  within grid limit - reserve - hysteresis for 3 minutes without
+  interruption, inverter data is fresh, the grid has been up for 2 minutes and
+  nothing was written to the inverter from HA in the last 10 minutes (pause
+  after a protection trip and protection against double writes).
+triggers:
+  - trigger: time_pattern
+    minutes: /1
+  - trigger: state
+    entity_id: binary_sensor.ss_grid_connected
+    to: 'on'
+    for: '00:02:00'
+variables:
+  threshold: >-
+    {{ (states('input_number.grid_limit') | float(14)
+        - states('input_number.grid_limit_reserve') | float(1)
+        - states('input_number.grid_limit_hysteresis') | float(2)) * 1000 }}
+  charge_w: "{{ states('input_number.grid_charge_current') | float(100) * 51.5 }}"
+conditions:
+  - condition: time
+    after: '21:59:00'
+    before: '05:50:00'
+  - condition: state
+    entity_id: input_boolean.charge_plan_active
+    state: 'on'
+  - condition: state
+    entity_id: binary_sensor.ss_grid_connected
+    state: 'on'
+    for: '00:02:00'
+  - condition: not
+    conditions:
+      - condition: state
+        entity_id: select.ss_prog6_charge
+        state: Allow Grid
+  - condition: template
+    value_template: >-
+      {% set t = state_attr('input_datetime.last_inverter_write_from_ha', 'timestamp') %}
+      {{ t is none or (now().timestamp() - t) > 600 }}
+  - condition: template
+    value_template: >-
+      {% set st = expand('sensor.ss_load_power', 'sensor.ss_grid_power',
+      'sensor.ss_battery_power') %}
+      {{ st | count == 3 and (now() - (st | map(attribute='last_updated') | max)).total_seconds() < 300 }}
+  - condition: template
+    value_template: >-
+      {{ states('sensor.ss_load_power') | float(99999) + charge_w | float(0) <= threshold | float(0) }}
+actions:
+  - wait_template: >-
+      {{ states('sensor.ss_load_power') | float(99999) + charge_w | float(0) > threshold | float(0) }}
+    timeout: '00:03:00'
+    continue_on_timeout: true
+  - condition: template
+    value_template: '{{ not wait.completed }}'
+  - action: script.battery_set_night_slots
+    data:
+      charge: Allow Grid
+      capacity: >-
+        {{ states('input_number.charge_target_plan') | float(80) | round(0) |
+        int }}
+  - action: persistent_notification.create
+    data:
+      notification_id: battery_charge_restore
+      title: Battery - grid charging restored
+      message: >-
+        {{ now().strftime('%d.%m %H:%M') }}: house {{ states('sensor.ss_load_power') }} W
+        + charging {{ charge_w | float(0) | round(0) }} W has stayed within the
+        threshold of {{ threshold | float(0) | round(0) }} W for 3 minutes.
+        Allow Grid {{ states('input_number.charge_target_plan') | float(80) |
+        round(0) | int }} %.
+  - action: notify.mobile_app_phone
+    continue_on_error: true
+    data:
+      title: Battery - charging restored
+      message: >-
+        House {{ states('sensor.ss_load_power') }} W, threshold {{ threshold |
+        float(0) | round(0) }} W. Resuming charging to {{
+        states('input_number.charge_target_plan') | float(80) | round(0) | int }} %.
+mode: single
+max_exceeded: silent

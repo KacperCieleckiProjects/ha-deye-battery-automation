@@ -1,0 +1,83 @@
+# script.battery_set_night_slots
+alias: Battery set night slots
+description: >-
+  Writes the night time-of-use slots Prog6 (22:00) and Prog1 (01:00) to the
+  inverter and waits for the inverter to confirm them. Runs only when the
+  battery automation is enabled and dry run is off.
+mode: queued
+max: 5
+fields:
+  charge:
+    name: Grid charging
+    description: Allow Grid or No Grid or Gen
+    required: true
+    selector:
+      text: {}
+  capacity:
+    name: Battery level
+    description: Percent 15-100
+    required: true
+    selector:
+      number:
+        min: 15
+        max: 100
+sequence:
+  - choose:
+      - conditions:
+          - condition: state
+            entity_id: input_boolean.battery_automation_enabled
+            state: 'on'
+          - condition: state
+            entity_id: input_boolean.dry_run
+            state: 'off'
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id:
+                - number.ss_prog6_capacity
+                - number.ss_prog1_capacity
+            data:
+              value: '{{ capacity | int }}'
+          - action: select.select_option
+            target:
+              entity_id:
+                - select.ss_prog6_charge
+                - select.ss_prog1_charge
+            data:
+              option: '{{ charge }}'
+          - wait_template: |-
+              {{ is_state('select.ss_prog6_charge', charge)
+                 and is_state('select.ss_prog1_charge', charge)
+                 and states('number.ss_prog6_capacity') | float(-1) == capacity | float(0)
+                 and states('number.ss_prog1_capacity') | float(-1) == capacity | float(0) }}
+            timeout: '00:02:00'
+            continue_on_timeout: true
+          - if:
+              - condition: template
+                value_template: '{{ not wait.completed }}'
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: battery_write_error
+                  title: Battery - inverter write ERROR
+                  message: >-
+                    The inverter did not confirm the settings within 2 minutes.
+                    Expected: {{ charge }}, {{ capacity }}%. Check Prog6 and
+                    Prog1 in Settings → Tools → States (filter ss_prog).
+              - action: notify.mobile_app_phone
+                continue_on_error: true
+                data:
+                  title: Battery - inverter write ERROR
+                  message: >-
+                    The inverter did not confirm the settings within 2 minutes.
+                    Expected: {{ charge }}, {{ capacity }}%.
+    default:
+      - action: persistent_notification.create
+        data:
+          notification_id: battery_dry_run
+          title: Battery - dry run (nothing written)
+          message: >-
+            Would write to slots Prog6 and Prog1: charging "{{ charge }}", level
+            {{ capacity }}%. Automation: {{
+            states('input_boolean.battery_automation_enabled') }}, dry run:
+            {{ states('input_boolean.dry_run') }}.

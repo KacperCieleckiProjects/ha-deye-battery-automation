@@ -1,0 +1,6 @@
+{# sensor.grid_charge_time (h)
+   51.5 V = nominal pack voltage used to convert the grid charge current to kW. #}
+{% set kwh = states('sensor.energy_to_charge')|float(0) %}
+{% set a = states('input_number.grid_charge_current')|float(60) %}
+{% set kw = a * 51.5 / 1000 %}
+{% if kw > 0 %}{{ (kwh / kw)|round(1) }}{% else %}0{% endif %}

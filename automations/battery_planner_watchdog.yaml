@@ -1,0 +1,56 @@
+alias: Battery planner watchdog
+description: >-
+  5 minutes after HA start and daily at 21:00 checks that the planner runs
+  live (automation enabled, dry run off). At 23:00 checks that the night plan
+  was executed (plan date = today). Sends a phone notification on problems.
+triggers:
+  - trigger: homeassistant
+    event: start
+    id: start
+  - trigger: time
+    at: '21:00:00'
+    id: evening
+  - trigger: time
+    at: '23:00:00'
+    id: plan
+conditions: []
+actions:
+  - if:
+      - condition: trigger
+        id: start
+    then:
+      - delay: '00:05:00'
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: plan
+          - condition: template
+            value_template: "{{ states('input_datetime.night_plan_date') != now().date().isoformat() }}"
+        sequence:
+          - action: notify.mobile_app_phone
+            data:
+              title: Battery - night plan NOT executed
+              message: >-
+                Plan date: {{ states('input_datetime.night_plan_date') }}.
+                The planner retries every 10 min until 23:59. Prog6: {{
+                states('select.ss_prog6_charge') }} {{
+                states('number.ss_prog6_capacity') }} %. Check HA notifications
+                and the traces of the Battery night plan script.
+      - conditions:
+          - condition: trigger
+            id:
+              - start
+              - evening
+          - condition: template
+            value_template: >-
+              {{ is_state('input_boolean.battery_automation_enabled', 'off')
+                 or is_state('input_boolean.dry_run', 'on') }}
+        sequence:
+          - action: notify.mobile_app_phone
+            data:
+              title: Battery - planner NOT running live
+              message: >-
+                Automation: {{ states('input_boolean.battery_automation_enabled') }},
+                dry run: {{ states('input_boolean.dry_run') }}. The planner will
+                not write anything to the inverter. Check the helpers in HA.
+mode: single

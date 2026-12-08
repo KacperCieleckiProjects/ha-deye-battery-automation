@@ -1,0 +1,16 @@
+alias: Battery night planner
+description: >-
+  From 21:30, every 10 minutes, tries to run the night plan until it succeeds
+  (once per day, until 23:59).
+triggers:
+  - trigger: time_pattern
+    minutes: /10
+conditions:
+  - condition: time
+    after: '21:29:00'
+    before: '23:59:59'
+  - condition: template
+    value_template: "{{ states('input_datetime.night_plan_date') != now().date().isoformat() }}"
+actions:
+  - action: script.battery_night_plan
+mode: single

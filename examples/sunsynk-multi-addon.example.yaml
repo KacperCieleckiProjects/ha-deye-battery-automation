@@ -1,0 +1,47 @@
+# Configuration of the "Sunsynk or Deye Inverter add-on (multi)" by kellerza
+# (https://github.com/kellerza/sunsynk) for a Deye three-phase hybrid
+# inverter read through a Solarman Wi-Fi data logger over Modbus TCP.
+# All values in <angle brackets> are placeholders.
+INVERTERS:
+  - SERIAL_NR: '<inverter-serial>'
+    HA_PREFIX: SS
+    MODBUS_ID: 1
+    DONGLE_SERIAL_NUMBER: '<logger-serial>'
+    PORT: tcp://<logger-ip>:8899
+MANUFACTURER: Sunsynk
+MQTT_HOST: core-mosquitto
+MQTT_PORT: 1883
+MQTT_USERNAME: '<mqtt-user>'
+MQTT_PASSWORD: '<mqtt-password>'
+NUMBER_ENTITY_MODE: auto
+PROG_TIME_INTERVAL: '15'
+READ_ALLOW_GAP: 2
+READ_ATTEMPTS: 3
+READ_MESSAGE_SPACING: 0.3
+READ_SENSORS_BATCH_SIZE: 20
+SCHEDULES:
+  - KEY: W
+    READ_EVERY: 10
+    REPORT_EVERY: 60
+    CHANGE_ANY: false
+    CHANGE_BY: 80
+    CHANGE_PERCENT: 0
+SENSORS:
+  - energy_management
+  - power_flow_card
+  - pv1
+  - pv2
+  - battery_temperature
+  - battery_1_bms_charging_voltage
+  - battery_1_bms_charging_current_limit
+  - battery_1_bms_soc
+  - battery_1_bms_voltage
+  - battery_1_bms_current
+  - battery_1_bms_temperature
+  - battery_1_bms_alarm_flag
+SENSORS_FIRST_INVERTER:
+  - settings
+SENSOR_DEFINITIONS: three-phase
+STALE_INVERTER_AFTER_SECONDS: 120
+STALE_INVERTER_SKIP_SECONDS: 120
+TIMEOUT: 5

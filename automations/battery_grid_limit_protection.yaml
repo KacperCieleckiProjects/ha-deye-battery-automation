@@ -1,0 +1,121 @@
+alias: Battery grid limit protection
+description: >-
+  At night (22:00-06:00), while the charge plan is active, guards the grid
+  limit (grid limit - reserve) and every single phase (5.5 kW in this
+  configuration). Reacts within 2 s and additionally every minute.
+  (A) The battery charges at more than 1 kW and the grid, house + charging or
+  any grid phase exceeds the limit.
+  (B) Prog6 is on Allow Grid, the battery is not charging yet, and house +
+  upcoming charging would exceed the limit.
+  (C) After an earlier trip the battery is on hold (No Grid 100 %) and the
+  grid or a phase still exceeds the limit.
+  B and C are skipped for 6 min after a write from HA. Sets No Grid or Gen
+  100 % (battery holds, house runs from the grid); when the house alone
+  exceeds the limit or one of its phases is above 5.5 kW, sets the minimum
+  instead (the battery helps to offload the grid; with a holding battery the
+  inverter does not balance phases).
+triggers:
+  - trigger: template
+    value_template: >-
+      {% set lim = (states('input_number.grid_limit') | float(14) -
+      states('input_number.grid_limit_reserve') | float(1)) * 1000 %}
+      {% set phase_lim = 5500 %}
+      {% set load = states('sensor.ss_load_power') | float(0) %}
+      {% set grid = states('sensor.ss_grid_power') | float(0) %}
+      {% set phase_max = [states('sensor.ss_grid_l1_power') | float(0),
+         states('sensor.ss_grid_l2_power') | float(0),
+         states('sensor.ss_grid_l3_power') | float(0)] | max %}
+      {% set bat = states('sensor.ss_battery_power') | float(0) %}
+      {% set charge_w = states('input_number.grid_charge_current') | float(100) * 51.5 %}
+      {% set t = state_attr('input_datetime.last_inverter_write_from_ha', 'timestamp') %}
+      {% set recent_write = t is not none and (now().timestamp() - t) < 360 %}
+      {% set charging = bat < -1000 %}
+      {% set holding = is_state('select.ss_prog6_charge', 'No Grid or Gen')
+         and states('number.ss_prog6_capacity') | float(0) >= 100 %}
+      {{ (charging and (grid > lim or load + charge_w > lim or phase_max > phase_lim))
+         or (not charging and not recent_write
+             and is_state('select.ss_prog6_charge', 'Allow Grid')
+             and load + charge_w > lim)
+         or (not charging and not recent_write and holding
+             and (grid > lim or phase_max > phase_lim)) }}
+    for: '00:00:02'
+  - trigger: time_pattern
+    minutes: /1
+conditions:
+  - condition: time
+    after: '21:59:00'
+    before: '06:00:00'
+  - condition: state
+    entity_id: input_boolean.charge_plan_active
+    state: 'on'
+  - condition: template
+    value_template: >-
+      {% set lim = (states('input_number.grid_limit') | float(14) -
+      states('input_number.grid_limit_reserve') | float(1)) * 1000 %}
+      {% set phase_lim = 5500 %}
+      {% set load = states('sensor.ss_load_power') | float(0) %}
+      {% set grid = states('sensor.ss_grid_power') | float(0) %}
+      {% set phase_max = [states('sensor.ss_grid_l1_power') | float(0),
+         states('sensor.ss_grid_l2_power') | float(0),
+         states('sensor.ss_grid_l3_power') | float(0)] | max %}
+      {% set bat = states('sensor.ss_battery_power') | float(0) %}
+      {% set charge_w = states('input_number.grid_charge_current') | float(100) * 51.5 %}
+      {% set t = state_attr('input_datetime.last_inverter_write_from_ha', 'timestamp') %}
+      {% set recent_write = t is not none and (now().timestamp() - t) < 360 %}
+      {% set charging = bat < -1000 %}
+      {% set holding = is_state('select.ss_prog6_charge', 'No Grid or Gen')
+         and states('number.ss_prog6_capacity') | float(0) >= 100 %}
+      {{ (charging and (grid > lim or load + charge_w > lim or phase_max > phase_lim))
+         or (not charging and not recent_write
+             and is_state('select.ss_prog6_charge', 'Allow Grid')
+             and load + charge_w > lim)
+         or (not charging and not recent_write and holding
+             and (grid > lim or phase_max > phase_lim)) }}
+actions:
+  - variables:
+      lim: >-
+        {{ (states('input_number.grid_limit') | float(14) -
+        states('input_number.grid_limit_reserve') | float(1)) * 1000 }}
+      house_phase_max: >-
+        {{ [states('sensor.ss_load_l1_power') | float(0),
+        states('sensor.ss_load_l2_power') | float(0),
+        states('sensor.ss_load_l3_power') | float(0)] | max }}
+      battery_helps: >-
+        {{ states('sensor.ss_load_power') | float(0) > lim | float(0)
+        or house_phase_max | float(0) > 5500 }}
+      floor: >-
+        {{ states('input_number.battery_minimum') | float(30) | round(0) | int
+        if battery_helps else 100 }}
+      summary: >-
+        {{ 'House or one of its phases exceeds the limit: battery helps (No Grid '
+        ~ floor ~ ' %).' if battery_helps else 'Battery holds, house runs from
+        the grid (No Grid 100 %).' }}
+  - action: persistent_notification.create
+    data:
+      notification_id: battery_limit_protection
+      title: Battery - grid limit protection
+      message: >-
+        {{ now().strftime('%d.%m %H:%M') }}: grid {{
+        states('sensor.ss_grid_power') }} W (phases {{
+        states('sensor.ss_grid_l1_power') }} / {{
+        states('sensor.ss_grid_l2_power') }} / {{
+        states('sensor.ss_grid_l3_power') }} W), house {{
+        states('sensor.ss_load_power') }} W, battery {{
+        states('sensor.ss_battery_power') }} W. Turning grid charging off. {{
+        summary }}
+  - action: notify.mobile_app_phone
+    continue_on_error: true
+    data:
+      title: Battery - grid limit protection
+      message: >-
+        Grid {{ states('sensor.ss_grid_power') }} W, max phase {{
+        [states('sensor.ss_grid_l1_power') | float(0),
+        states('sensor.ss_grid_l2_power') | float(0),
+        states('sensor.ss_grid_l3_power') | float(0)] | max | round(0) }} W. {{
+        summary }}
+  - action: script.battery_set_night_slots
+    data:
+      charge: No Grid or Gen
+      capacity: "{{ floor }}"
+mode: single
+max_exceeded: silent

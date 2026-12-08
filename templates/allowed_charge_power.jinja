@@ -1,0 +1,7 @@
+{# sensor.allowed_charge_power (kW)
+   How much battery charging fits under the grid limit right now. #}
+{% set lim = states('input_number.grid_limit')|float(14) %}
+{% set res = states('input_number.grid_limit_reserve')|float(1) %}
+{% set mx = states('input_number.max_charge_power')|float(6.5) %}
+{% set load = states('sensor.ss_load_power')|float(none) %}
+{% if load is none %}0{% else %}{{ [0, [mx, lim - res - load/1000]|min]|max|round(1) }}{% endif %}

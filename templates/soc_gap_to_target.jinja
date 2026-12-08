@@ -1,0 +1,4 @@
+{# sensor.soc_gap_to_target (%) #}
+{% set tgt = states('sensor.battery_morning_target')|float(none) %}
+{% set soc = states('sensor.ss_battery_soc')|float(none) %}
+{% if tgt is none or soc is none %}0{% else %}{{ [0, tgt - soc]|max|round(0) }}{% endif %}

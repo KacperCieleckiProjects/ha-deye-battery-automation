@@ -1,0 +1,67 @@
+alias: Battery external change alert
+description: >-
+  Notifies when an inverter slot or an important setting changes and nothing
+  was written from HA in the last 15 minutes (automations, scripts, manual
+  changes in the HA UI). In practice this catches changes made in the vendor
+  app (Solarman). Restores nothing.
+triggers:
+  - trigger: state
+    entity_id:
+      - select.ss_prog1_charge
+      - select.ss_prog2_charge
+      - select.ss_prog3_charge
+      - select.ss_prog4_charge
+      - select.ss_prog5_charge
+      - select.ss_prog6_charge
+      - number.ss_prog1_capacity
+      - number.ss_prog2_capacity
+      - number.ss_prog3_capacity
+      - number.ss_prog4_capacity
+      - number.ss_prog5_capacity
+      - number.ss_prog6_capacity
+      - select.ss_prog1_time
+      - select.ss_prog2_time
+      - select.ss_prog3_time
+      - select.ss_prog4_time
+      - select.ss_prog5_time
+      - select.ss_prog6_time
+      - switch.ss_grid_charge_enabled
+      - switch.ss_use_timer
+      - switch.ss_solar_export
+      - select.ss_load_limit
+    not_from:
+      - unavailable
+      - unknown
+    not_to:
+      - unavailable
+      - unknown
+conditions:
+  # The add-on confirms a write only on its next read (~5 min), hence 15 min.
+  - condition: template
+    value_template: >-
+      {% set t = state_attr('input_datetime.last_inverter_write_from_ha', 'timestamp') %}
+      {{ t is none or (now().timestamp() - t) > 900 }}
+actions:
+  - action: persistent_notification.create
+    data:
+      notification_id: battery_external_change
+      title: Battery - inverter changed outside HA
+      message: >-
+        {{ now().strftime('%d.%m %H:%M') }}: {{ trigger.to_state.name }} changed
+        from "{{ trigger.from_state.state }}" to "{{ trigger.to_state.state }}"
+        (other settings may have changed too). Day slots (Prog2-5) are restored
+        at the next 06:05 reset on a workday or at the 22:00 hold, night slots
+        (Prog6/1) at 21:30. Slot times and other inverter settings are not
+        restored automatically.
+  - action: notify.mobile_app_phone
+    continue_on_error: true
+    data:
+      title: Battery - inverter changed outside HA
+      message: >-
+        {{ trigger.to_state.name }}: {{ trigger.from_state.state }} → {{
+        trigger.to_state.state }} ({{ now().strftime('%H:%M') }}), there may be
+        more changes. Changed in the vendor app?
+  # single mode + 2 min delay = a burst of changes gives one notification
+  - delay: "00:02:00"
+mode: single
+max_exceeded: silent

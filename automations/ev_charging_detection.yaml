@@ -1,0 +1,153 @@
+alias: EV charging detection
+description: >-
+  Estimates EV charging power when EVs charge from the inverter's LOAD output
+  without a dedicated EV meter. When house power rises by 3.2-4.7 kW
+  within about 1 minute (configurable EV power window) and the load holds for at least 1.5 h (the house draws at least the step
+  + 0.2 kW the whole time), it is treated as an EV: the step is stored in
+  "EV power" and the first 1.5 h (counted from 06:00) are added by lowering
+  "EV meter at 6". Shorter loads (cooktop, heater, oven) are ignored. Resets
+  when house power drops by a similar amount (±0.6 kW), when the house draws
+  less than EV power + 0.2 kW, or after 16 h. Not detected: steps outside the
+  power window, simultaneous charging sessions, an EV starting in the same minute
+  as another large appliance, charging shorter than 1.5 h. An HA restart
+  during the 1.5 h check aborts it (that session is not counted).
+triggers:
+  - trigger: state
+    entity_id: sensor.ss_load_power
+    not_from:
+      - unavailable
+      - unknown
+    not_to:
+      - unavailable
+      - unknown
+    id: change
+  - trigger: time_pattern
+    minutes: /5
+    id: check
+conditions: []
+actions:
+  - variables:
+      ev_min: 3200
+      ev_max: 4700
+      tolerance: 600
+      step_threshold: 500
+      min_hours: 1.5
+      ev_power: "{{ states('input_number.ev_power') | float(0) }}"
+      house_now: "{{ states('sensor.ss_load_power') | float(-1) }}"
+      before: >-
+        {% if trigger.id == 'change' %}{{ trigger.from_state.state | float(-1)
+        }}{% else %}-1{% endif %}
+      step: >-
+        {% if trigger.id == 'change' %}{{ (trigger.to_state.state | float(0) -
+        trigger.from_state.state | float(0)) | abs }}{% else %}0{% endif %}
+  - if:
+      - condition: template
+        value_template: >-
+          {{ ev_power > 0 and ((house_now >= 0 and house_now < ev_power + 200)
+             or (now() - states.input_number.ev_power.last_changed).total_seconds() > 57600) }}
+    then:
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.ev_power
+        data:
+          value: 0
+      - action: persistent_notification.create
+        data:
+          notification_id: ev_charging
+          title: EV - charging ended (reset)
+          message: >-
+            {{ now().strftime('%d.%m %H:%M') }}: house draws {{ house_now |
+            round(0) }} W, stored EV power {{ ev_power | round(0) }} W.
+            Reset, because the house draws less than EV + 200 W or 16 h have
+            passed.
+      - stop: EV power reset
+  - condition: template
+    value_template: "{{ trigger.id == 'change' and before >= 0 and step >= step_threshold }}"
+  - delay: '00:01:00'
+  - variables:
+      after: "{{ states('sensor.ss_load_power') | float(-1) }}"
+      delta: "{{ after - before }}"
+  - condition: template
+    value_template: "{{ after >= 0 }}"
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ ev_power == 0 and ev_min <= delta <= ev_max }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: ev_charging
+              title: EV? Checking for 1.5 h
+              message: >-
+                {{ now().strftime('%d.%m %H:%M') }}: house power {{ before |
+                round(0) }} → {{ after | round(0) }} W, step {{ delta | round(0)
+                }} W. House phases: {{ states('sensor.ss_load_l1_power') }} / {{
+                states('sensor.ss_load_l2_power') }} / {{
+                states('sensor.ss_load_l3_power') }} W. If the load holds for
+                1.5 h, it is treated as an EV.
+          - wait_template: "{{ states('sensor.ss_load_power') | float(99999) < delta + 200 }}"
+            timeout: '01:29:00'
+            continue_on_timeout: true
+          - if:
+              - condition: template
+                value_template: "{{ wait.completed }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: ev_charging
+                  title: Not an EV (shorter than 1.5 h)
+                  message: >-
+                    {{ now().strftime('%d.%m %H:%M') }}: the load of about {{
+                    delta | round(0) }} W ended before 1.5 h. Not counted as an
+                    EV.
+              - stop: Shorter than 1.5 h
+          - variables:
+              add_hours: >-
+                {{ [min_hours, [0, (now() - today_at('06:00')).total_seconds()
+                / 3600] | max] | min }}
+              add_kwh: "{{ (delta / 1000 * add_hours) | round(2) }}"
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ev_power
+            data:
+              value: "{{ delta | round(0) }}"
+          - if:
+              - condition: template
+                value_template: "{{ add_kwh > 0 }}"
+            then:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.ev_meter_at_6
+                data:
+                  value: >-
+                    {{ [0, states('input_number.ev_meter_at_6') | float(0) -
+                    add_kwh] | max | round(2) }}
+          - action: persistent_notification.create
+            data:
+              notification_id: ev_charging
+              title: EV - charging confirmed
+              message: >-
+                {{ now().strftime('%d.%m %H:%M') }}: the load of about {{ delta |
+                round(0) }} W has lasted 1.5 h, counting it as an EV. Added for
+                the first 1.5 h: {{ add_kwh }} kWh.
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{ ev_power > 0 and delta < 0
+                 and ((delta | abs) - ev_power) | abs <= tolerance }}
+        sequence:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ev_power
+            data:
+              value: 0
+          - action: persistent_notification.create
+            data:
+              notification_id: ev_charging
+              title: EV - charging ended
+              message: >-
+                {{ now().strftime('%d.%m %H:%M') }}: house power {{ before |
+                round(0) }} → {{ after | round(0) }} W (drop {{ delta | abs |
+                round(0) }} W, stored EV {{ ev_power | round(0) }} W).
+mode: single
+max_exceeded: silent

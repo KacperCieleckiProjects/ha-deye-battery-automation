@@ -1,0 +1,4 @@
+{# sensor.energy_to_charge (kWh) #}
+{% set gap = states('sensor.soc_gap_to_target')|float(0) %}
+{% set cap = states('input_number.battery_capacity')|float(50) %}
+{{ (gap * cap / 100)|round(1) }}

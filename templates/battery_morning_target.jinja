@@ -1,0 +1,12 @@
+{# sensor.battery_morning_target (%)
+   SOC needed at 06:00: minimum + margin + the larger of (morning consumption)
+   and (learned daily consumption - usable PV forecast), capped at maximum. #}
+{% set mn = states('input_number.battery_minimum')|float(30) %}
+{% set mg = states('input_number.battery_margin')|float(10) %}
+{% set mx = states('input_number.battery_maximum')|float(100) %}
+{% set cap = states('input_number.battery_capacity')|float(50) %}
+{% set morning = states('input_number.morning_consumption')|float(8) %}
+{% set daily = states('input_number.daily_consumption')|float(30) %}
+{% set pv = states('sensor.pv_forecast_tomorrow_usable')|float(0) %}
+{% set need = [morning, [0, daily - pv]|max]|max %}
+{{ [mx, mn + mg + need / cap * 100]|min|round(0) }}

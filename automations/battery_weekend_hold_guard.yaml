@@ -1,0 +1,51 @@
+alias: Battery weekend hold guard
+description: >-
+  In winter guards the battery hold on days off. At 22:01 (when tomorrow is a
+  weekend day or holiday) and 3 minutes after HA start (when the day slots
+  apply to a day off: after 22:00 tomorrow, earlier today) sets Prog2-5 to No
+  Grid or Gen 100 % (battery holds). Protects against losing the planner's
+  write when HA restarts between 21:30 and 22:00. The script writes only
+  differences. Does nothing while the phase guard is using the battery.
+triggers:
+  - trigger: time
+    at: '22:01:00'
+    id: night
+  - trigger: homeassistant
+    event: start
+    id: start
+conditions:
+  - condition: state
+    entity_id: input_boolean.winter_mode
+    state: 'on'
+actions:
+  - if:
+      - condition: trigger
+        id: start
+    then:
+      - delay: '00:03:00'
+  - action: workday.check_date
+    target:
+      entity_id: binary_sensor.workday_sensor
+    data:
+      check_date: '{{ (now() + timedelta(days=1)).date().isoformat() }}'
+    response_variable: tomorrow
+    continue_on_error: true
+  - variables:
+      tomorrow_workday: >-
+        {{ tomorrow['binary_sensor.workday_sensor']['workday'] if tomorrow is
+        defined and tomorrow is mapping and 'binary_sensor.workday_sensor' in
+        tomorrow else (now() + timedelta(days=1)).weekday() < 5 }}
+      today_workday: >-
+        {% set w = states('binary_sensor.workday_sensor') %}
+        {{ w == 'on' or (w not in ['on', 'off'] and now().weekday() < 5) }}
+      day_off: "{{ (not tomorrow_workday) if now().hour >= 22 else (not today_workday) }}"
+  - condition: template
+    value_template: "{{ day_off }}"
+  - condition: state
+    entity_id: input_boolean.phase_guard_active
+    state: 'off'
+  - action: script.battery_set_day_slots
+    data:
+      day: 100
+      window: 100
+mode: single

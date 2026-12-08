@@ -1,0 +1,54 @@
+alias: Sunsynk watchdog
+description: >-
+  Every minute checks that inverter data is flowing (house, grid and battery
+  power). When none of the three sensors has changed for 5 minutes, restarts
+  the Sunsynk Multi add-on (at most once per 30 minutes). If data is still not
+  flowing 10 minutes after the restart, sends a notification to power-cycle
+  the data logger.
+triggers:
+  - trigger: time_pattern
+    minutes: /1
+conditions:
+  - condition: template
+    value_template: >-
+      {% set st = expand('sensor.ss_load_power', 'sensor.ss_grid_power',
+      'sensor.ss_battery_power') %}
+      {{ st | count < 3 or (now() - (st | map(attribute='last_updated') | max)).total_seconds() > 300 }}
+  - condition: template
+    value_template: >-
+      {% set last = this.attributes.last_triggered %}
+      {{ last is none or (now() - last).total_seconds() > 1800 }}
+actions:
+  - action: persistent_notification.create
+    data:
+      notification_id: sunsynk_restart
+      title: Sunsynk - add-on restart
+      message: >-
+        Inverter data (house, grid and battery power) has not changed for 5
+        minutes. Restarting the add-on.
+  - action: notify.mobile_app_phone
+    continue_on_error: true
+    data:
+      title: Sunsynk - add-on restart
+      message: Inverter data frozen for 5 minutes. Restarting the add-on.
+  # Slug of the public kellerza/hass-addon-sunsynk-multi add-on repository.
+  - action: hassio.addon_restart
+    data:
+      addon: bcf3623f_hass-addon-sunsynk-multi
+  - delay: '00:10:00'
+  - if:
+      - condition: template
+        value_template: >-
+          {% set st = expand('sensor.ss_load_power', 'sensor.ss_grid_power',
+          'sensor.ss_battery_power') %}
+          {{ st | count < 3 or (now() - (st | map(attribute='last_updated') | max)).total_seconds() > 300 }}
+    then:
+      - action: notify.mobile_app_phone
+        continue_on_error: true
+        data:
+          title: Sunsynk - restart did not help
+          message: >-
+            Inverter data is still not flowing. Unplug the data logger for 10 s,
+            wait 3 min and restart the Sunsynk Multi add-on.
+mode: single
+max_exceeded: silent

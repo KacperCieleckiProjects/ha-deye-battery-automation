@@ -1,0 +1,20 @@
+alias: Battery HA write marker
+description: >-
+  Stores the time of every inverter setting change sent from HA (automations,
+  scripts, manual changes in the HA UI). "Battery external change alert" uses
+  it to ignore those changes; protection automations use it as a cooldown.
+triggers:
+  - trigger: event
+    event_type: call_service
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.event.data.domain in ['select', 'number', 'switch']
+         and '.ss_' in (trigger.event.data.service_data.entity_id | default('') | string) }}
+actions:
+  - action: input_datetime.set_datetime
+    target:
+      entity_id: input_datetime.last_inverter_write_from_ha
+    data:
+      timestamp: "{{ now().timestamp() }}"
+mode: restart

@@ -1,0 +1,4 @@
+{# sensor.ev_power_estimate (W)
+   Exposes the "EV power" helper as a power sensor so an Integral helper can
+   turn it into sensor.ev_energy (kWh). #}
+{{ states('input_number.ev_power') | float(0) }}

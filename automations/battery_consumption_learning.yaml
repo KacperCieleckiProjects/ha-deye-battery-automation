@@ -1,0 +1,128 @@
+alias: Battery consumption learning
+description: >-
+  At 06:00 stores the house load meter and the EV energy meter. At 22:00 on
+  workdays computes consumption for the 06:00-22:00 window, subtracts EV
+  energy (estimate from "EV charging detection") and updates the estimate
+  (80 % old value, 20 % today). In summer (winter mode off) it skips days
+  where consumption without EVs exceeds the learned value by more than 12 kWh
+  (an EV the detection missed) and sends a notification.
+triggers:
+  - trigger: time
+    at: '06:00:00'
+    id: start
+  - trigger: time
+    at: '22:00:00'
+    id: end
+conditions: []
+actions:
+  - variables:
+      day_kwh: >-
+        {{ states('sensor.ss_day_load_energy') | float(0) -
+        states('input_number.load_meter_at_6') | float(0) }}
+      ev_kwh: >-
+        {% set e = states('sensor.ev_energy') | float(none) %}
+        {% set l = states('input_number.ev_meter_at_6') | float(none) %}
+        {% if e is none or l is none %}0{% else %}{{ [0, e - l] | max | round(2) }}{% endif %}
+      house_kwh: "{{ [0, day_kwh - ev_kwh] | max | round(2) }}"
+      learned: "{{ states('input_number.daily_consumption') | float(30) }}"
+      summer: "{{ is_state('input_boolean.winter_mode', 'off') }}"
+      outlier: '{{ summer and house_kwh > learned + 12 }}'
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: start
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ states('sensor.ss_day_load_energy') | is_number }}"
+            then:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.load_meter_at_6
+                data:
+                  value: "{{ states('sensor.ss_day_load_energy') | float(0) }}"
+          - if:
+              - condition: template
+                value_template: "{{ states('sensor.ev_energy') | is_number }}"
+            then:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.ev_meter_at_6
+                data:
+                  value: "{{ states('sensor.ev_energy') | float(0) }}"
+      - conditions:
+          - condition: trigger
+            id: end
+          - condition: state
+            entity_id: binary_sensor.workday_sensor
+            state: 'on'
+          - condition: template
+            value_template: >-
+              {{ states('sensor.ss_day_load_energy') | is_number and
+              as_local(states.input_number.load_meter_at_6.last_updated).date()
+              == now().date() and 5 < house_kwh < 80 }}
+        sequence:
+          - if:
+              - condition: template
+                value_template: '{{ outlier }}'
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: battery_learning_skipped
+                  title: Battery - day skipped in consumption learning
+                  message: >-
+                    {{ now().strftime('%d.%m') }}: consumption 06-22 without EVs
+                    {{ house_kwh | round(1) }} kWh (total {{ day_kwh | round(1)
+                    }}, EVs {{ ev_kwh | round(1) }}), learned {{ learned |
+                    round(1) }} kWh (difference above 12 kWh, probably an
+                    undetected EV). The estimate was not changed.
+            else:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.daily_consumption
+                data:
+                  value: >-
+                    {{ [5, [100, learned * 0.8 + house_kwh * 0.2] | min] | max |
+                    round(1) }}
+              - if:
+                  - condition: template
+                    value_template: '{{ ev_kwh > 0.5 }}'
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: battery_learning_ev
+                      title: Battery - consumption learning without EVs
+                      message: >-
+                        {{ now().strftime('%d.%m') }}: consumption 06-22 total {{
+                        day_kwh | round(1) }} kWh, EVs {{ ev_kwh | round(1) }}
+                        kWh, used for learning {{ house_kwh | round(1) }} kWh.
+                        Learned: {{ learned | round(1) }} → {{ ([5, [100,
+                        learned * 0.8 + house_kwh * 0.2] | min] | max) |
+                        round(1) }} kWh.
+      - conditions:
+          - condition: trigger
+            id: end
+          - condition: state
+            entity_id: binary_sensor.workday_sensor
+            state: 'on'
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_learning_error
+              title: Battery - consumption learning NOT done
+              message: >-
+                {{ now().strftime('%d.%m') }} (workday): 06:00 meter stored {{
+                as_local(states.input_number.load_meter_at_6.last_updated).strftime('%d.%m
+                %H:%M') }} (must be today), inverter meter {{
+                states('sensor.ss_day_load_energy') }} kWh, consumption 06-22 {{
+                day_kwh | round(1) }} kWh, EVs {{ ev_kwh | round(1) }} kWh, for
+                learning {{ house_kwh | round(1) }} kWh (must be 5-80). Learned
+                value unchanged: {{ learned | round(1) }} kWh.
+          - action: notify.mobile_app_phone
+            continue_on_error: true
+            data:
+              title: Battery - consumption learning NOT done
+              message: >-
+                Consumption 06-22: {{ day_kwh | round(1) }} kWh, for learning {{
+                house_kwh | round(1) }} kWh. Details in HA notifications.
+mode: single

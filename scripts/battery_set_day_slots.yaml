@@ -1,0 +1,111 @@
+# script.battery_set_day_slots
+alias: Battery set day slots
+description: >-
+  Writes the day slots: Prog2 06:00, Prog3 09:00 and Prog5 15:00 to the "day"
+  floor, Prog4 13:00-15:00 to the "window" floor (100 % = battery holds), and
+  sets all four to No Grid or Gen (reverts manual changes, e.g. from the
+  vendor app). Writes only what differs. Runs only when the battery
+  automation is enabled and dry run is off.
+mode: queued
+max: 5
+fields:
+  day:
+    name: Day floor (Prog2, Prog3, Prog5)
+    description: Percent 15-100
+    required: true
+    selector:
+      number:
+        min: 15
+        max: 100
+  window:
+    name: 13-15 floor (Prog4)
+    description: Percent 15-100
+    required: true
+    selector:
+      number:
+        min: 15
+        max: 100
+sequence:
+  - choose:
+      - conditions:
+          - condition: state
+            entity_id: input_boolean.battery_automation_enabled
+            state: 'on'
+          - condition: state
+            entity_id: input_boolean.dry_run
+            state: 'off'
+        sequence:
+          - repeat:
+              for_each:
+                - select.ss_prog2_charge
+                - select.ss_prog3_charge
+                - select.ss_prog4_charge
+                - select.ss_prog5_charge
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: "{{ states(repeat.item) != 'No Grid or Gen' }}"
+                  then:
+                    - action: select.select_option
+                      target:
+                        entity_id: '{{ repeat.item }}'
+                      data:
+                        option: No Grid or Gen
+          - repeat:
+              for_each:
+                - number.ss_prog2_capacity
+                - number.ss_prog3_capacity
+                - number.ss_prog4_capacity
+                - number.ss_prog5_capacity
+              sequence:
+                - variables:
+                    floor_value: >-
+                      {{ (window if repeat.item == 'number.ss_prog4_capacity'
+                      else day) | int }}
+                - if:
+                    - condition: template
+                      value_template: "{{ states(repeat.item) | float(-1) != floor_value | float(0) }}"
+                  then:
+                    - action: number.set_value
+                      target:
+                        entity_id: '{{ repeat.item }}'
+                      data:
+                        value: '{{ floor_value }}'
+          - wait_template: >-
+              {{ states('number.ss_prog2_capacity') | float(-1) == day | float(0)
+              and states('number.ss_prog3_capacity') | float(-1) == day | float(0)
+              and states('number.ss_prog5_capacity') | float(-1) == day | float(0)
+              and states('number.ss_prog4_capacity') | float(-1) == window | float(0)
+              and is_state('select.ss_prog2_charge', 'No Grid or Gen')
+              and is_state('select.ss_prog3_charge', 'No Grid or Gen')
+              and is_state('select.ss_prog4_charge', 'No Grid or Gen')
+              and is_state('select.ss_prog5_charge', 'No Grid or Gen') }}
+            timeout: '00:02:00'
+            continue_on_timeout: true
+          - if:
+              - condition: template
+                value_template: '{{ not wait.completed }}'
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: battery_write_error_day
+                  title: Battery - day slots write ERROR
+                  message: >-
+                    The inverter did not confirm within 2 minutes. Expected:
+                    Prog2-5 No Grid or Gen, Prog2/3/5 {{ day }}%, Prog4 {{
+                    window }}%. Check in Tools → States (filter ss_prog).
+              - action: notify.mobile_app_phone
+                continue_on_error: true
+                data:
+                  title: Battery - day slots write ERROR
+                  message: >-
+                    The inverter did not confirm. Expected: Prog2-5 No Grid or
+                    Gen, Prog2/3/5 {{ day }}%, Prog4 {{ window }}%.
+    default:
+      - action: persistent_notification.create
+        data:
+          notification_id: battery_dry_run_day
+          title: Battery - dry run, day slots (nothing written)
+          message: >-
+            Would write: Prog2-5 No Grid or Gen, Prog2/3/5 {{ day }}%, Prog4
+            (13-15) {{ window }}%.

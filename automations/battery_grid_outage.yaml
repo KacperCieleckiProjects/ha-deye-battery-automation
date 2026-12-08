@@ -1,0 +1,71 @@
+alias: Battery grid outage
+description: >-
+  On a grid outage turns grid charging off (Prog6/1 No Grid or Gen minimum)
+  and notifies. When the grid returns and stays up for 2 min, at night
+  (21:30-06:05) with an inactive charge plan, restores Prog6/1 to the planner
+  value (charge_target_plan). With an active plan, charging is resumed by
+  "Battery charge restore".
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.ss_grid_connected
+    to: 'off'
+    for: '00:00:05'
+    id: outage
+  - trigger: state
+    entity_id: binary_sensor.ss_grid_connected
+    from: 'off'
+    to: 'on'
+    for: '00:02:00'
+    id: restored
+conditions: []
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: outage
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_grid_outage
+              title: Battery - grid outage
+              message: The grid is not connected. Turning grid charging off.
+          - action: notify.mobile_app_phone
+            continue_on_error: true
+            data:
+              title: Battery - grid outage
+              message: The grid is not connected. Turning grid charging off.
+          - action: script.battery_set_night_slots
+            data:
+              charge: No Grid or Gen
+              capacity: >-
+                {{ states('input_number.battery_minimum') | float(30) | round(0)
+                | int }}
+      - conditions:
+          - condition: trigger
+            id: restored
+          - condition: time
+            after: '21:30:00'
+            before: '06:05:00'
+          - condition: state
+            entity_id: input_boolean.charge_plan_active
+            state: 'off'
+          - condition: template
+            value_template: >-
+              {{ states('number.ss_prog6_capacity') | float(0) !=
+              states('input_number.charge_target_plan') | float(0) }}
+        sequence:
+          - action: script.battery_set_night_slots
+            data:
+              charge: No Grid or Gen
+              capacity: >-
+                {{ states('input_number.charge_target_plan') | float(30) |
+                round(0) | int }}
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_grid_outage
+              title: Battery - grid restored
+              message: >-
+                {{ now().strftime('%d.%m %H:%M') }}: the grid is back. Prog6/1 →
+                No Grid or Gen {{ states('input_number.charge_target_plan') |
+                float(30) | round(0) | int }} % (according to the night plan).
+mode: queued

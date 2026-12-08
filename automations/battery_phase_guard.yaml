@@ -1,0 +1,179 @@
+alias: Battery phase guard
+description: >-
+  Around the clock guards single grid phases while the battery is not charging
+  from the grid (with a holding battery the inverter does not balance phases).
+  When any grid phase is above 5.5 kW (configurable, phase_lim) for 1
+  minute, it lets the battery help: in an active No Grid slot it lowers the
+  floor to the minimum, in a night Allow Grid slot (battery not charging) it
+  switches Prog6/1 to No Grid minimum. When the battery cannot help it only
+  notifies (every 15 min). After at least 15 min, when the most loaded house
+  phase drops below 4.5 kW, it restores the day slots according to the plan
+  (after 22:00 according to tomorrow: day off in winter = 100 %) and, with an
+  inactive charge plan, Prog6/1 to the planner target. Does nothing for 6 min
+  after a write from HA. Slot start hours are hard-coded: 1, 6, 9, 13, 15, 22.
+triggers:
+  - trigger: template
+    value_template: >-
+      {{ [states('sensor.ss_grid_l1_power') | float(0),
+          states('sensor.ss_grid_l2_power') | float(0),
+          states('sensor.ss_grid_l3_power') | float(0)] | max > 5500 }}
+    for: '00:01:00'
+  - trigger: time_pattern
+    minutes: /5
+variables:
+  phase_lim: 5500
+  phase_restore: 4500
+  grid_phase_max: >-
+    {{ [states('sensor.ss_grid_l1_power') | float(0),
+        states('sensor.ss_grid_l2_power') | float(0),
+        states('sensor.ss_grid_l3_power') | float(0)] | max }}
+  house_phase_max: >-
+    {{ [states('sensor.ss_load_l1_power') | float(0),
+        states('sensor.ss_load_l2_power') | float(0),
+        states('sensor.ss_load_l3_power') | float(0)] | max }}
+  slot: >-
+    {% set h = now().hour %}
+    {{ 6 if h >= 22 or h < 1 else 1 if h < 6 else 2 if h < 9 else 3 if h < 13
+       else 4 if h < 15 else 5 }}
+  slot_mode: "{{ states('select.ss_prog' ~ slot ~ '_charge') }}"
+  slot_floor: "{{ states('number.ss_prog' ~ slot ~ '_capacity') | float(0) }}"
+  minimum: "{{ states('input_number.battery_minimum') | float(30) | round(0) | int }}"
+  soc: "{{ states('sensor.ss_battery_soc') | float(0) }}"
+  charging: "{{ states('sensor.ss_battery_power') | float(0) < -1000 }}"
+  recent_write: >-
+    {% set t = state_attr('input_datetime.last_inverter_write_from_ha', 'timestamp') %}
+    {{ t is not none and (now().timestamp() - t) < 360 }}
+  can_help: >-
+    {{ soc > minimum + 2 and not charging and
+       ((slot_mode == 'No Grid or Gen' and slot_floor > minimum)
+        or slot_mode == 'Allow Grid') }}
+  winter: "{{ is_state('input_boolean.winter_mode', 'on') }}"
+  workday: "{{ is_state('binary_sensor.workday_sensor', 'on') }}"
+conditions: []
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ grid_phase_max > phase_lim and can_help and not recent_write }}"
+          - condition: state
+            entity_id: input_boolean.battery_automation_enabled
+            state: 'on'
+          - condition: state
+            entity_id: input_boolean.dry_run
+            state: 'off'
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ slot in [1, 6] }}"
+            then:
+              - action: script.battery_set_night_slots
+                data:
+                  charge: No Grid or Gen
+                  capacity: "{{ minimum }}"
+            else:
+              - action: number.set_value
+                target:
+                  entity_id: "number.ss_prog{{ slot }}_capacity"
+                data:
+                  value: "{{ minimum }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.phase_guard_active
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_phase_guard
+              title: Battery - phase guard
+              message: >-
+                {{ now().strftime('%d.%m %H:%M') }}: grid phase {{
+                grid_phase_max | round(0) }} W (phases {{
+                states('sensor.ss_grid_l1_power') }} / {{
+                states('sensor.ss_grid_l2_power') }} / {{
+                states('sensor.ss_grid_l3_power') }} W). Prog{{ slot }}
+                ({{ slot_mode }}, {{ slot_floor | round(0) }} %) → No Grid {{
+                minimum }} %, battery helps. Restore when the house phase is
+                below 4.5 kW.
+          - action: notify.mobile_app_phone
+            continue_on_error: true
+            data:
+              title: Battery - phase guard
+              message: >-
+                Grid phase {{ grid_phase_max | round(0) }} W. Battery helps
+                (Prog{{ slot }} → {{ minimum }} %).
+      - conditions:
+          - condition: state
+            entity_id: input_boolean.phase_guard_active
+            state: 'on'
+            for: '00:15:00'
+          - condition: template
+            value_template: "{{ house_phase_max < phase_restore }}"
+        sequence:
+          - action: workday.check_date
+            target:
+              entity_id: binary_sensor.workday_sensor
+            data:
+              check_date: '{{ (now() + timedelta(days=1)).date().isoformat() }}'
+            response_variable: tomorrow
+            continue_on_error: true
+          - variables:
+              tomorrow_workday: >-
+                {{ tomorrow['binary_sensor.workday_sensor']['workday'] if tomorrow
+                is defined and tomorrow is mapping and
+                'binary_sensor.workday_sensor' in tomorrow else (now() +
+                timedelta(days=1)).weekday() < 5 }}
+              slots_workday: "{{ tomorrow_workday if now().hour >= 22 else workday }}"
+          - action: script.battery_set_day_slots
+            data:
+              day: "{{ 100 if winter and not slots_workday else minimum }}"
+              window: "{{ 100 if winter else minimum }}"
+          - if:
+              - condition: state
+                entity_id: input_boolean.charge_plan_active
+                state: 'off'
+              - condition: state
+                entity_id: select.ss_prog6_charge
+                state: No Grid or Gen
+            then:
+              - action: script.battery_set_night_slots
+                data:
+                  charge: No Grid or Gen
+                  capacity: >-
+                    {{ states('input_number.charge_target_plan') | float(30) |
+                    round(0) | int }}
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.phase_guard_active
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_phase_guard
+              title: Battery - phase guard, restored
+              message: >-
+                {{ now().strftime('%d.%m %H:%M') }}: house phase {{ house_phase_max |
+                round(0) }} W. Slots restored according to the plan (day slots {{
+                100 if winter and not slots_workday else minimum }} %).
+      - conditions:
+          - condition: template
+            value_template: "{{ grid_phase_max > phase_lim and not charging and not recent_write }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_phase_guard_no_help
+              title: Battery - phase overloaded, battery cannot help
+              message: >-
+                {{ now().strftime('%d.%m %H:%M') }}: grid phase {{
+                grid_phase_max | round(0) }} W (phases {{
+                states('sensor.ss_grid_l1_power') }} / {{
+                states('sensor.ss_grid_l2_power') }} / {{
+                states('sensor.ss_grid_l3_power') }} W). SOC {{ soc }} %,
+                Prog{{ slot }} {{ slot_mode }} {{ slot_floor | round(0) }} %,
+                automation {{ states('input_boolean.battery_automation_enabled')
+                }}. Switch something off or lower the EV charging current.
+          - action: notify.mobile_app_phone
+            continue_on_error: true
+            data:
+              title: Battery - phase overloaded
+              message: >-
+                Grid phase {{ grid_phase_max | round(0) }} W, the battery cannot
+                help. Switch something off or lower the EV charging current.
+          - delay: '00:15:00'
+mode: single
+max_exceeded: silent
