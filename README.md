@@ -166,6 +166,11 @@ Several values are example settings and have to be adapted to the site: the 5.5 
 | No Grid or Gen | Slot mode without grid charging. The slot SOC is the discharge floor |
 | Hold | No Grid at 100 %: the battery neither discharges nor charges from the grid (PV can still charge it) |
 
+## Author
+
+**Kacper Cielecki**: Cybersecurity with AI student, building Home Assistant energy automations for PV owners.
+[GitHub](https://github.com/KacperCieleckiProjects)
+
 ## License
 
 [MIT](LICENSE)
